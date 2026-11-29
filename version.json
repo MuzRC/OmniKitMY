@@ -1,10 +1,10 @@
 {
-  "versionCode": 90,
-  "versionName": "1.0.90",
-  "latestVersion": "1.0.90",
-  "apkUrl": "https://github.com/MuzRC/OmniKitMY/releases/download/v1.0.90/OmniKitMY-v1.0.90-signed.apk",
-  "downloadUrl": "https://github.com/MuzRC/OmniKitMY/releases/download/v1.0.90/OmniKitMY-v1.0.90-signed.apk",
+  "versionCode": 92,
+  "versionName": "1.0.92",
+  "latestVersion": "1.0.92",
+  "apkUrl": "https://github.com/MuzRC/OmniKitMY/releases/download/v1.0.92/OmniKitMY-v1.0.92-signed.apk",
+  "downloadUrl": "https://github.com/MuzRC/OmniKitMY/releases/download/v1.0.92/OmniKitMY-v1.0.92-signed.apk",
   "size": 68303873,
-  "releaseNotes": "- Kemas kini versi aplikasi kepada v1.0.87.\n- Mempertingkatkan prestasi aplikasi untuk pengalaman penggunaan yang lebih baik dan lancar.",
+  "releaseNotes": "- Kemas kini aplikasi kepada versi baharu (v1.0.90) dengan pelbagai penambahbaikan prestasi dan kestabilan.",
   "updatedAt": "2026-11-29"
 }
