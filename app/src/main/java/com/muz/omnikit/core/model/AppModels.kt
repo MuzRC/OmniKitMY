@@ -77,7 +77,10 @@ enum class ToolId(val routeKey: String) {
     DEVICE_TESTER("device_tester"),
 
     // Phase 9: Acoustic Data Transfer & Offline APK/File Drop
-    SUARA_DROP("suara_drop");
+    SUARA_DROP("suara_drop"),
+
+    // Phase 10: Bidirectional Offline Wi-Fi / Hotspot File Drop (Foreground HTTP Server)
+    WIFI_DROP("wifi_drop");
 
     companion object {
         fun fromRouteKey(key: String?): ToolId? =

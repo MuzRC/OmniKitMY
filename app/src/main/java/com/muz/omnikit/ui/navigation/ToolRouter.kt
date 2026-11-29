@@ -28,6 +28,7 @@ import com.muz.omnikit.tools.media.ImageCompressorScreen
 import com.muz.omnikit.tools.network.GpsSpeedScreen
 import com.muz.omnikit.tools.network.NfcToolScreen
 import com.muz.omnikit.tools.network.SignalMeterScreen
+import com.muz.omnikit.tools.network.WifiDropScreen
 import com.muz.omnikit.tools.sensors.CompassScreen
 import com.muz.omnikit.tools.sensors.LevelerScreen
 import com.muz.omnikit.tools.sensors.LightMeterScreen
@@ -158,5 +159,8 @@ private fun ToolScreenDispatcher(
 
         // === PHASE 9: SUARADROP PRO (ACOUSTIC + OFFLINE LAN DROP) ===
         ToolId.SUARA_DROP -> SoundTransferScreen(lang = lang, onBack = onBack)
+
+        // === PHASE 10: WI-FI DROP (BIDIRECTIONAL HOTSPOT/LAN HTTP SERVER) ===
+        ToolId.WIFI_DROP -> WifiDropScreen(lang = lang, onBack = onBack)
     }
 }

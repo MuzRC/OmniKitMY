@@ -1,6 +1,7 @@
 package com.muz.omnikit.core.registry
 
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Architecture
 import androidx.compose.material.icons.rounded.Balance
 import androidx.compose.material.icons.rounded.BuildCircle
@@ -24,7 +25,7 @@ import androidx.compose.material.icons.rounded.SquareFoot
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Vibration
-import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.WifiTethering
 import androidx.compose.material.icons.rounded.ZoomIn
 import com.muz.omnikit.core.model.ToolCategory
 import com.muz.omnikit.core.model.ToolDefinition
@@ -239,6 +240,17 @@ object ToolRegistry {
         ),
 
         // === GPS, SIGNAL & NFC ===
+        ToolDefinition(
+            id = ToolId.WIFI_DROP,
+            category = ToolCategory.GPS_NETWORK,
+            icon = Icons.Rounded.WifiTethering,
+            accentHex = 0xFF0EA5E9,
+            nameMs = "Wi-Fi Drop (PC ↔ Telefon)",
+            nameEn = "Wi-Fi Drop (PC ↔ Phone)",
+            descMs = "Pindah fail 2-hala guna Hotspot/Wi-Fi + PIN 4-digit",
+            descEn = "2-way offline Hotspot/Wi-Fi file transfer + 4-digit PIN",
+            buildPhase = 10
+        ),
         ToolDefinition(
             id = ToolId.GPS_SPEED,
             category = ToolCategory.GPS_NETWORK,
