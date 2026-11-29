@@ -100,14 +100,14 @@ fun WifiDropScreen(
     var showQr by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
-        WifiDropStateHolder.refreshEndpoints()
+        WifiDropStateHolder.refreshEndpoints(context)
     }
 
     // Request POST_NOTIFICATIONS on Android 13+ before starting Foreground Service
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { _ ->
-        WifiDropStateHolder.refreshEndpoints()
+        WifiDropStateHolder.refreshEndpoints(context)
         WifiDropService.startServer(context, WifiDropStateHolder.state.value.selectedIpOverride)
     }
 
@@ -130,7 +130,7 @@ fun WifiDropScreen(
 
     val triggerStartServer = {
         WifiDropStateHolder.clearError()
-        WifiDropStateHolder.refreshEndpoints()
+        WifiDropStateHolder.refreshEndpoints(context)
         val needsNotifPerm = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(
                 context,
@@ -152,12 +152,12 @@ fun WifiDropScreen(
     ToolScaffold(
         title = lang.tr("Wi-Fi Drop", "Wi-Fi Drop"),
         subtitle = lang.tr(
-            "Pelayan LAN 192.168.x.x • 0 MB Data SIM",
-            "192.168.x.x LAN Host • 0 MB SIM Data"
+            "Pelayan LAN Hotspot/Wi-Fi • 0 MB Data SIM",
+            "Hotspot/Wi-Fi LAN Host • 0 MB SIM Data"
         ),
         onBack = onBack,
         actions = {
-            IconButton(onClick = { WifiDropStateHolder.refreshEndpoints() }) {
+            IconButton(onClick = { WifiDropStateHolder.refreshEndpoints(context) }) {
                 Icon(
                     imageVector = Icons.Rounded.Refresh,
                     contentDescription = lang.tr("Imbas semula IP", "Refresh IP")
@@ -187,7 +187,7 @@ fun WifiDropScreen(
                     ).show()
                 },
                 onSelectEndpoint = { ip -> WifiDropStateHolder.selectPreferredIp(ip) },
-                onRefreshEndpoints = { WifiDropStateHolder.refreshEndpoints() },
+                onRefreshEndpoints = { WifiDropStateHolder.refreshEndpoints(context) },
                 onStart = triggerStartServer,
                 onStopOnly = { WifiDropService.stopServer(context) },
                 onStopAndExit = triggerStopAndExit
@@ -307,8 +307,8 @@ private fun ServerStatusCard(
                                 )
                             } else {
                                 lang.tr(
-                                    "Hanya guna IP 192.168.x.x (IP SIM card disekat)",
-                                    "Strictly uses 192.168.x.x (SIM card IP blocked)"
+                                    "Hanya guna IP Hotspot/Wi-Fi (IP SIM card disekat)",
+                                    "Strictly uses Hotspot/Wi-Fi IP (SIM card IP blocked)"
                                 )
                             },
                             style = MaterialTheme.typography.bodySmall,
@@ -351,12 +351,12 @@ private fun ServerStatusCard(
                 }
             }
 
-            // Error banner (e.g., Hotspot/Wi-Fi not enabled yet -> no 192.168.x.x IP)
+            // Error banner (Hotspot/Wi-Fi not enabled yet)
             if (!state.lastError.isNullOrBlank()) {
-                val msg = if (state.lastError == "NO_192_LAN_IP") {
+                val msg = if (state.lastError == "NO_LAN_IP") {
                     lang.tr(
-                        "Tiada alamat IP 192.168.x.x dikesan. Sila hidupkan Hotspot telefon atau sambung ke Wi-Fi dahulu (IP SIM card tidak digunakan).",
-                        "No 192.168.x.x IP detected. Please turn on Phone Hotspot or connect to Wi-Fi first (SIM card IP is blocked)."
+                        "Tiada alamat IP Hotspot/Wi-Fi dikesan. Sila hidupkan Hotspot telefon atau sambung ke Wi-Fi dahulu (IP SIM card disekat).",
+                        "No Hotspot/Wi-Fi LAN IP detected. Please turn on Phone Hotspot or connect to Wi-Fi first (SIM card IP is blocked)."
                     )
                 } else {
                     state.lastError
@@ -496,11 +496,14 @@ private fun ServerStatusCard(
                     }
                 }
             } else {
-                // Detected 192.168.x.x interfaces preview before starting
+                // Detected local Hotspot / Wi-Fi LAN interfaces preview before starting
                 if (state.availableEndpoints.isNotEmpty()) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = lang.tr("Antaramuka LAN 192.168.x.x dikesan:", "Detected 192.168.x.x LAN interfaces:"),
+                            text = lang.tr(
+                                "Antaramuka LAN Hotspot / Wi-Fi dikesan:",
+                                "Detected Hotspot / Wi-Fi LAN interfaces:"
+                            ),
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -591,7 +594,7 @@ private fun ServerStatusCard(
                     Icon(Icons.Rounded.WifiTethering, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = lang.tr("Mula Pelayan (Host 192.168.x.x)", "Start Host Server (192.168.x.x)"),
+                        text = lang.tr("Mula Pelayan (Host LAN)", "Start Host Server (LAN)"),
                         fontWeight = FontWeight.Bold
                     )
                 }

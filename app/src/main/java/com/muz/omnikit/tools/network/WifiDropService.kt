@@ -105,8 +105,8 @@ class WifiDropService : Service() {
             refreshForegroundNotification()
             startIdleWatchdog()
         }.onFailure { err ->
-            val errKey = if (err.message == "NO_192_LAN_IP") {
-                "NO_192_LAN_IP"
+            val errKey = if (err.message == "NO_LAN_IP") {
+                "NO_LAN_IP"
             } else {
                 err.localizedMessage ?: "Gagal memulakan pelayan"
             }

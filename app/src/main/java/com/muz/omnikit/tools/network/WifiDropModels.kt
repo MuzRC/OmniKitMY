@@ -1,6 +1,8 @@
 package com.muz.omnikit.tools.network
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.provider.OpenableColumns
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -94,8 +96,8 @@ object WifiDropStateHolder {
         _state.update(transform)
     }
 
-    fun refreshEndpoints() {
-        val detected = WifiDropNetworkUtils.detectHost192Endpoints()
+    fun refreshEndpoints(context: Context) {
+        val detected = WifiDropNetworkUtils.detectHostLanEndpoints(context)
         _state.update { cur ->
             val validOverride = cur.selectedIpOverride?.takeIf { ip ->
                 detected.any { it.ipAddress == ip }
@@ -175,13 +177,15 @@ object WifiDropStateHolder {
 object WifiDropNetworkUtils {
     private val secureRandom = SecureRandom()
 
-    // Cellular, VPN, and tunnel interfaces that must NEVER be used to host Wi-Fi Drop
+    // Cellular (SIM card), VPN, and tunnel interfaces that must NEVER be used to host Wi-Fi Drop
     private val blockedInterfaceMarkers = listOf(
         "rmnet",
         "ccmni",
+        "seth",
         "pdp",
         "wwan",
         "clat",
+        "v4-",
         "tun",
         "tap",
         "ppp",
@@ -190,73 +194,157 @@ object WifiDropNetworkUtils {
         "ip6tnl",
         "epdg",
         "ims",
-        "lo"
+        "lo",
+        "radio",
+        "cell",
+        "ril",
+        "mbim",
+        "qmi"
+    )
+
+    // Strict whitelist of local Hotspot / Wi-Fi / LAN / USB tethering interface prefixes
+    private val allowedLanPrefixes = listOf(
+        "ap",
+        "softap",
+        "swlan",
+        "wlan",
+        "wifi",
+        "p2p",
+        "br",
+        "tether",
+        "rndis",
+        "eth",
+        "en",
+        "wl"
     )
 
     fun generatePin(): String = String.format(Locale.US, "%04d", secureRandom.nextInt(10_000))
 
     /**
-     * Strictly returns ONLY 192.168.x.x IPv4 addresses belonging to local Hotspot / Wi-Fi LAN
-     * interfaces. SIM card / mobile data interfaces (rmnet, ccmni, pdp, wwan, 10.x, 100.64.x)
-     * are unconditionally excluded so the host socket never exposes or binds to cellular IP.
+     * Detects private RFC1918 IPv4 addresses (192.168.x.x, 10.x.x.x, 172.16-31.x.x) belonging
+     * strictly to local Hotspot / Wi-Fi LAN interfaces.
+     *
+     * Android 12/13+ (including Realme UI) uses PrivateAddressCoordinator which often assigns
+     * randomized 10.x.x.x or 172.16-31.x.x subnets to Personal Hotspot instead of 192.168.43.x.
+     *
+     * SIM card / mobile data and VPN interfaces are blocked via two independent layers:
+     * 1) Active ConnectivityManager TRANSPORT_CELLULAR / TRANSPORT_VPN IP & interface exclusion
+     * 2) Strict local Hotspot/Wi-Fi interface whitelist + cellular marker blacklist
      */
-    fun detectHost192Endpoints(): List<WifiDropLanEndpoint> {
+    fun detectHostLanEndpoints(context: Context): List<WifiDropLanEndpoint> {
+        val blockedIps = HashSet<String>()
+        val blockedIfaces = HashSet<String>()
+        val wifiClientIps = HashSet<String>()
+        val wifiClientIfaces = HashSet<String>()
+
+        // Layer 1: Query ConnectivityManager to explicitly blacklist all active SIM/VPN IPs & interfaces
+        runCatching {
+            val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            @Suppress("DEPRECATION")
+            val networks = cm?.allNetworks.orEmpty()
+            for (net in networks) {
+                runCatching {
+                    val caps = cm?.getNetworkCapabilities(net) ?: return@runCatching
+                    val lp = cm.getLinkProperties(net) ?: return@runCatching
+                    val iface = lp.interfaceName?.lowercase(Locale.US).orEmpty()
+                    val isCellularOrVpn = (
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
+                            caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+                        ) && !caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+
+                    if (isCellularOrVpn) {
+                        if (iface.isNotBlank()) blockedIfaces.add(iface)
+                        lp.linkAddresses.forEach { la ->
+                            la.address?.hostAddress?.let { blockedIps.add(it) }
+                        }
+                    } else if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+                        if (iface.isNotBlank()) wifiClientIfaces.add(iface)
+                        lp.linkAddresses.forEach { la ->
+                            la.address?.hostAddress?.let { wifiClientIps.add(it) }
+                        }
+                    }
+                }
+            }
+        }
+
         val result = mutableListOf<WifiDropLanEndpoint>()
         val seenIps = HashSet<String>()
 
         runCatching {
             val interfaces = NetworkInterface.getNetworkInterfaces() ?: return@runCatching
             while (interfaces.hasMoreElements()) {
-                val nif = interfaces.nextElement()
-                if (!nif.isUp || nif.isLoopback || nif.isVirtual) continue
+                val nif = runCatching { interfaces.nextElement() }.getOrNull() ?: continue
+                // Isolate each interface in runCatching so one restricted Android interface never aborts the scan
+                runCatching {
+                    if (!nif.isUp || nif.isLoopback || nif.isVirtual) return@runCatching
 
-                val ifaceName = nif.name.orEmpty().lowercase(Locale.US)
-                if (ifaceName.isBlank()) continue
-                if (blockedInterfaceMarkers.any { marker ->
-                        ifaceName == marker || ifaceName.startsWith(marker) || ifaceName.contains("_$marker")
+                    val rawName = nif.name.orEmpty()
+                    val ifaceName = rawName.lowercase(Locale.US)
+                    if (ifaceName.isBlank()) return@runCatching
+
+                    if (ifaceName in blockedIfaces) return@runCatching
+                    if (blockedInterfaceMarkers.any { marker ->
+                            ifaceName == marker ||
+                                ifaceName.startsWith(marker) ||
+                                ifaceName.contains("_$marker") ||
+                                ifaceName.contains("-$marker")
+                        }
+                    ) {
+                        return@runCatching
                     }
-                ) {
-                    continue
-                }
 
-                val addrs = nif.inetAddresses
-                while (addrs.hasMoreElements()) {
-                    val addr = addrs.nextElement()
-                    if (addr !is Inet4Address || addr.isLoopbackAddress || addr.isLinkLocalAddress) {
-                        continue
+                    // Only accept known local Hotspot / Wi-Fi / LAN interface names
+                    if (allowedLanPrefixes.none { prefix -> ifaceName.startsWith(prefix) }) {
+                        return@runCatching
                     }
-                    val ip = addr.hostAddress ?: continue
 
-                    // Enforce strict 192.168.x.x local LAN/Hotspot subnet only (never SIM card IP)
-                    if (!ip.startsWith("192.168.")) continue
-                    if (!seenIps.add(ip)) continue
+                    val addrs = nif.inetAddresses
+                    while (addrs.hasMoreElements()) {
+                        val addr = addrs.nextElement()
+                        if (addr !is Inet4Address ||
+                            addr.isLoopbackAddress ||
+                            addr.isLinkLocalAddress ||
+                            !addr.isSiteLocalAddress
+                        ) {
+                            continue
+                        }
 
-                    val isHotspot = ifaceName.contains("ap") ||
-                        ifaceName.contains("swlan") ||
-                        ifaceName.contains("softap") ||
-                        ifaceName.contains("wlan1") ||
-                        ifaceName.contains("wlan2") ||
-                        ip.startsWith("192.168.43.") ||
-                        ip.startsWith("192.168.137.") ||
-                        ip.startsWith("192.168.49.") ||
-                        ip.startsWith("192.168.225.") ||
-                        ip.endsWith(".1")
+                        val ip = addr.hostAddress ?: continue
+                        if (ip in blockedIps) continue
+                        if (!seenIps.add(ip)) continue
 
-                    result.add(
-                        WifiDropLanEndpoint(
-                            interfaceName = nif.name,
-                            ipAddress = ip,
-                            isHotspot = isHotspot
+                        val isHotspot = ifaceName.startsWith("ap") ||
+                            ifaceName.startsWith("softap") ||
+                            ifaceName.startsWith("swlan") ||
+                            ifaceName.startsWith("tether") ||
+                            ifaceName.startsWith("br") ||
+                            ifaceName == "wlan1" ||
+                            ifaceName == "wlan2" ||
+                            (ifaceName.startsWith("wlan") && ip !in wifiClientIps && ifaceName !in wifiClientIfaces) ||
+                            ip.startsWith("192.168.43.") ||
+                            ip.startsWith("192.168.137.") ||
+                            ip.startsWith("192.168.49.") ||
+                            ip.startsWith("192.168.225.")
+
+                        result.add(
+                            WifiDropLanEndpoint(
+                                interfaceName = rawName,
+                                ipAddress = ip,
+                                isHotspot = isHotspot
+                            )
                         )
-                    )
+                    }
                 }
             }
         }
 
         return result.sortedWith(
             compareByDescending<WifiDropLanEndpoint> { it.isHotspot }
-                .thenByDescending { it.ipAddress.startsWith("192.168.43.") }
-                .thenByDescending { it.interfaceName.lowercase(Locale.US).startsWith("wlan") }
+                .thenByDescending {
+                    val lower = it.interfaceName.lowercase(Locale.US)
+                    lower.startsWith("ap") || lower.startsWith("softap") || lower.startsWith("swlan") || lower.startsWith("wlan")
+                }
+                .thenByDescending { it.ipAddress.startsWith("192.168.") }
                 .thenBy { it.ipAddress }
         )
     }

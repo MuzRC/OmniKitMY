@@ -69,16 +69,16 @@ class WifiDropServer(
     }
 
     /**
-     * Binds ServerSocket strictly to the chosen 192.168.x.x local Hotspot / Wi-Fi LAN IP.
-     * Never binds to 0.0.0.0 or any SIM card (rmnet/ccmni) interface.
+     * Binds ServerSocket strictly to the selected local Hotspot / Wi-Fi LAN IP.
+     * Never binds to 0.0.0.0 or any SIM card (rmnet/ccmni/seth) interface.
      */
     fun start(preferredIp: String? = null): Result<Pair<WifiDropLanEndpoint, Int>> {
         stop()
 
-        val endpoints = WifiDropNetworkUtils.detectHost192Endpoints()
+        val endpoints = WifiDropNetworkUtils.detectHostLanEndpoints(context)
         if (endpoints.isEmpty()) {
             return Result.failure(
-                IllegalStateException("NO_192_LAN_IP")
+                IllegalStateException("NO_LAN_IP")
             )
         }
 
@@ -147,7 +147,7 @@ class WifiDropServer(
             if (attempt.isSuccess) return attempt
             lastErr = attempt.exceptionOrNull()
         }
-        return Result.failure(lastErr ?: IllegalStateException("Unable to bind 192.168.x.x socket"))
+        return Result.failure(lastErr ?: IllegalStateException("Unable to bind LAN socket"))
     }
 
     private fun handleClient(client: Socket) {
@@ -191,7 +191,7 @@ class WifiDropServer(
 
         when {
             method == "GET" && (path == "/" || path == "/index.html") -> {
-                val hostLabel = boundEndpoint?.let { "${it.ipAddress}:$boundPort" } ?: "192.168.x.x"
+                val hostLabel = boundEndpoint?.let { "${it.ipAddress}:$boundPort" } ?: "LAN"
                 val html = WifiDropWebUi.buildHtmlPage(hostLabel, state.pinEnabled)
                 writeTextResponse(output, "200 OK", "text/html; charset=utf-8", html)
             }
@@ -498,7 +498,6 @@ class WifiDropServer(
                 """{"ok":true,"name":"${escapeJson(safeFileName)}","size":$bytesWritten}"""
             )
         } catch (e: Exception) {
-            // Clean up any partial file so Downloads/OmniKitMY stays spotless
             if (!completedOk) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     pendingUri?.let { uri ->
