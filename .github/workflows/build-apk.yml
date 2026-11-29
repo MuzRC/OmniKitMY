@@ -50,40 +50,83 @@ jobs:
           app_ver = os.environ["APP_VERSION"]
           api_key = os.environ.get("GEMINI_API_KEY", "").strip()
 
-          try:
-              last_tag = subprocess.check_output(
-                  ["git", "describe", "--tags", "--abbrev=0"],
-                  stderr=subprocess.DEVNULL
-              ).decode().strip()
-              raw_logs = subprocess.check_output(
-                  ["git", "log", f"{last_tag}..HEAD", "--pretty=format:- %s"]
-              ).decode().strip()
-          except Exception:
-              raw_logs = subprocess.check_output(
-                  ["git", "log", "-10", "--pretty=format:- %s"]
-              ).decode().strip()
+          def run_git(args):
+              return subprocess.check_output(args, stderr=subprocess.DEVNULL).decode("utf-8", errors="replace").strip()
 
-          if not raw_logs:
-              raw_logs = "- Penambahbaikan prestasi, kestabilan dan ketepatan alatan."
+          def is_bot_or_noise_commit(subject, author):
+              s = subject.lower()
+              a = author.lower()
+              if "[skip ci]" in s or "version.json" in s:
+                  return True
+              if "github-actions[bot]" in a or "chore: kemaskini version.json" in s:
+                  return True
+              return False
+
+          last_tag = ""
+          try:
+              last_tag = run_git(["git", "describe", "--tags", "--abbrev=0"])
+          except Exception:
+              last_tag = ""
+
+          log_range = f"{last_tag}..HEAD" if last_tag else "-15"
+          try:
+              raw_entries = run_git([
+                  "git", "log", log_range, "--no-merges", "--pretty=format:%an|||%s"
+              ]).splitlines()
+          except Exception:
+              raw_entries = []
+
+          filtered_commits = []
+          for line in raw_entries:
+              if "|||" not in line:
+                  continue
+              author, subject = line.split("|||", 1)
+              subject = subject.strip()
+              if not subject or is_bot_or_noise_commit(subject, author):
+                  continue
+              filtered_commits.append(f"- {subject}")
+
+          # Dapatkan senarai fail sebenar yang berubah (kecuali version.json & release_notes.md)
+          changed_files_stat = ""
+          try:
+              if last_tag:
+                  changed_files_stat = run_git([
+                      "git", "diff", "--stat", f"{last_tag}..HEAD", "--",
+                      ".", ":(exclude)version.json", ":(exclude)release_notes.md"
+                  ])
+              else:
+                  changed_files_stat = run_git([
+                      "git", "diff", "--stat", "HEAD~5..HEAD", "--",
+                      ".", ":(exclude)version.json", ":(exclude)release_notes.md"
+                  ])
+          except Exception:
+              changed_files_stat = ""
+
+          raw_logs = "\n".join(filtered_commits) if filtered_commits else "- Penambahbaikan prestasi, kestabilan dan ketepatan alatan."
+          context_block = f"Log commit:\n{raw_logs}"
+          if changed_files_stat:
+              context_block += f"\n\nRingkasan fail yang diubah:\n{changed_files_stat}"
 
           ai_summary = ""
           if api_key:
               try:
                   url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key={api_key}"
                   prompt = (
-                      "Tukarkan log commit teknikal berikut kepada nota kemas kini aplikasi (release notes) "
-                      "dalam Bahasa Melayu yang ringkas, mesra pengguna biasa, dan mudah difahami.\n"
-                      "Syarat:\n"
+                      f"Tukarkan perubahan berikut kepada nota kemas kini aplikasi OmniKitMY v{app_ver} "
+                      "dalam Bahasa Melayu yang ringkas, mesra pengguna biasa, dan tepat.\n"
+                      "Syarat wajib:\n"
                       "- Guna bullet point (- ).\n"
-                      "- Buang istilah teknikal pengaturcaraan, nama fail, atau hash commit.\n"
+                      "- Jangan sebut nombor versi lama atau nombor build.\n"
+                      "- Buang istilah teknikal pengaturcaraan, nama fail kod, atau hash commit.\n"
+                      "- Jika mesej commit terlalu umum (contoh: 'Add files via upload'), rujuk ringkasan fail yang diubah untuk menerangkan ciri atau pembaikan sebenar.\n"
                       "- Fokus kepada apa yang pengguna dapat atau masalah yang telah dibaiki.\n"
                       "- Terus beri senarai bullet point tanpa ayat pengenalan atau penutup.\n\n"
-                      f"Log commit:\n{raw_logs}"
+                      f"{context_block}"
                   )
                   payload = json.dumps({
                       "contents": [{"parts": [{"text": prompt}]}],
                       "generationConfig": {
-                          "temperature": 0.4
+                          "temperature": 0.3
                       }
                   }).encode("utf-8")
 
