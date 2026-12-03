@@ -1,10 +1,10 @@
 {
-  "versionCode": 94,
-  "versionName": "1.0.94",
-  "latestVersion": "1.0.94",
-  "apkUrl": "https://github.com/MuzRC/OmniKitMY/releases/download/v1.0.94/OmniKitMY-v1.0.94-signed.apk",
-  "downloadUrl": "https://github.com/MuzRC/OmniKitMY/releases/download/v1.0.94/OmniKitMY-v1.0.94-signed.apk",
-  "size": 68307969,
-  "releaseNotes": "- Mempertingkatkan kestabilan aplikasi dan kelancaran proses muat turun kemas kini masa hadapan.",
-  "updatedAt": "2026-11-29"
+  "versionCode": 96,
+  "versionName": "1.0.96",
+  "latestVersion": "1.0.96",
+  "apkUrl": "https://github.com/MuzRC/OmniKitMY/releases/download/v1.0.96/OmniKitMY-v1.0.96-signed.apk",
+  "downloadUrl": "https://github.com/MuzRC/OmniKitMY/releases/download/v1.0.96/OmniKitMY-v1.0.96-signed.apk",
+  "size": 68340737,
+  "releaseNotes": "- Memperkenalkan mod kunci API Gemini hibrid baharu untuk imbasan OCR yang lebih pantas dan lancar.\n- Penambahan pilihan model secara langsung untuk memudahkan anda memilih model Gemini yang diingini semasa mengimbas.\n- Peningkatan prestasi dan kestabilan keseluruhan pada bahagian kamera dan pengimbas.",
+  "updatedAt": "2026-12-03"
 }
