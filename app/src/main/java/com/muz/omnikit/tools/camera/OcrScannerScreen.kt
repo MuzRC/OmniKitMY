@@ -6,7 +6,9 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.net.Uri
+import android.util.Size
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -16,10 +18,13 @@ import androidx.camera.core.CameraSelector
 import androidx.camera.core.ExperimentalGetImage
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -39,13 +44,21 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material.icons.rounded.FlashOff
 import androidx.compose.material.icons.rounded.FlashOn
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.WifiOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -56,8 +69,11 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -72,6 +88,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
@@ -109,35 +128,108 @@ fun OcrScannerScreen(
         hasCameraPerm = granted
     }
 
+    var apiConfig by remember { mutableStateOf(GeminiOcrClient.loadConfig(context)) }
+    var showApiSettings by remember { mutableStateOf(false) }
+
     var extractedText by remember { mutableStateOf("") }
+    var lastEngineTag by remember { mutableStateOf<String?>(null) }
     var isProcessing by remember { mutableStateOf(false) }
     var liveAutoScan by remember { mutableStateOf(false) }
     var torchOn by remember { mutableStateOf(false) }
     var hasTorch by remember { mutableStateOf(false) }
     var cameraRef by remember { mutableStateOf<Camera?>(null) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
+    var isErrorStatus by remember { mutableStateOf(false) }
 
     val singleCaptureTrigger = remember { AtomicBoolean(false) }
     val liveAutoRef = remember { AtomicBoolean(false) }
-    liveAutoRef.set(liveAutoScan)
+    val useAiModeRef = remember { AtomicBoolean(false) }
+    liveAutoRef.set(liveAutoScan && !apiConfig.useAiMode)
+    useAiModeRef.set(apiConfig.useAiMode)
+
+    fun runAiExtraction(bitmap: Bitmap) {
+        isProcessing = true
+        statusMessage = lang.tr(
+            "Menghantar gambar ke Gemini AI (${apiConfig.model})...",
+            "Sending image to Gemini AI (${apiConfig.model})..."
+        )
+        isErrorStatus = false
+        scope.launch {
+            val result = try {
+                GeminiOcrClient.extractText(bitmap, apiConfig, lang)
+            } finally {
+                if (!bitmap.isRecycled) bitmap.recycle()
+            }
+            isProcessing = false
+            result.onSuccess { text ->
+                if (text.isNotBlank()) {
+                    extractedText = text
+                    lastEngineTag = "AI • ${apiConfig.model}"
+                    statusMessage = null
+                    isErrorStatus = false
+                } else {
+                    statusMessage = lang.tr(
+                        "Tiada teks jelas ditemui dalam gambar ini.",
+                        "No clear text found in this image."
+                    )
+                    isErrorStatus = false
+                }
+            }.onFailure { err ->
+                statusMessage = err.localizedMessage ?: lang.tr(
+                    "Gagal memproses imbasan AI.",
+                    "Failed to process AI scan."
+                )
+                isErrorStatus = true
+            }
+        }
+    }
 
     val galleryLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
-        isProcessing = true
-        statusMessage = null
-        scope.launch {
-            val text = withContext(Dispatchers.IO) { recognizeTextFromUri(context, uri) }
-            isProcessing = false
-            if (!text.isNullOrBlank()) {
-                extractedText = text
-                statusMessage = null
-            } else {
-                statusMessage = lang.tr(
-                    "Tiada teks jelas ditemui dalam gambar ini.",
-                    "No clear text found in this image."
-                )
+        if (apiConfig.useAiMode) {
+            if (!apiConfig.hasApiKey) {
+                showApiSettings = true
+                return@rememberLauncherForActivityResult
+            }
+            isProcessing = true
+            statusMessage = lang.tr("Menyediakan gambar...", "Preparing image...")
+            isErrorStatus = false
+            scope.launch {
+                val bitmap = withContext(Dispatchers.IO) {
+                    GeminiOcrClient.decodeBitmapFromUri(context, uri)
+                }
+                if (bitmap != null) {
+                    runAiExtraction(bitmap)
+                } else {
+                    isProcessing = false
+                    statusMessage = lang.tr(
+                        "Gagal membaca fail gambar dari galeri.",
+                        "Failed to read image from gallery."
+                    )
+                    isErrorStatus = true
+                }
+            }
+        } else {
+            isProcessing = true
+            statusMessage = null
+            isErrorStatus = false
+            scope.launch {
+                val text = withContext(Dispatchers.IO) { recognizeTextFromUri(context, uri) }
+                isProcessing = false
+                if (!text.isNullOrBlank()) {
+                    extractedText = text
+                    lastEngineTag = "Offline • ML Kit"
+                    statusMessage = null
+                    isErrorStatus = false
+                } else {
+                    statusMessage = lang.tr(
+                        "Tiada teks jelas ditemui dalam gambar ini.",
+                        "No clear text found in this image."
+                    )
+                    isErrorStatus = false
+                }
             }
         }
     }
@@ -148,8 +240,25 @@ fun OcrScannerScreen(
 
     ToolScaffold(
         title = lang.tr("Pengimbas Teks OCR", "OCR Text Scanner"),
-        subtitle = lang.tr("Ekstrak teks 100% luar talian (ML Kit)", "100% offline text extraction (ML Kit)"),
-        onBack = onBack
+        subtitle = if (apiConfig.useAiMode) {
+            lang.tr("Mod AI Pro (Gemini API • Ketepatan Tinggi)", "AI Pro Mode (Gemini API • High Accuracy)")
+        } else {
+            lang.tr("Ekstrak teks 100% luar talian (ML Kit)", "100% offline text extraction (ML Kit)")
+        },
+        onBack = onBack,
+        actions = {
+            IconButton(onClick = { showApiSettings = true }) {
+                Icon(
+                    imageVector = Icons.Rounded.Key,
+                    contentDescription = lang.tr("Tetapan API", "API Settings"),
+                    tint = if (apiConfig.hasApiKey) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                )
+            }
+        }
     ) {
         Column(
             modifier = Modifier
@@ -158,6 +267,123 @@ fun OcrScannerScreen(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            // Hybrid Mode Switcher (Offline ML Kit vs AI Pro API)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = !apiConfig.useAiMode,
+                    onClick = {
+                        if (apiConfig.useAiMode) {
+                            apiConfig = apiConfig.copy(useAiMode = false)
+                            GeminiOcrClient.setUseAiMode(context, false)
+                            statusMessage = null
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.WifiOff,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    label = {
+                        Text(
+                            text = lang.tr("Offline (ML Kit)", "Offline (ML Kit)"),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                )
+
+                FilterChip(
+                    selected = apiConfig.useAiMode,
+                    onClick = {
+                        liveAutoScan = false
+                        if (!apiConfig.hasApiKey) {
+                            showApiSettings = true
+                        } else if (!apiConfig.useAiMode) {
+                            apiConfig = apiConfig.copy(useAiMode = true)
+                            GeminiOcrClient.setUseAiMode(context, true)
+                            statusMessage = null
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    label = {
+                        Text(
+                            text = lang.tr("AI Pro (API)", "AI Pro (API)"),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                )
+            }
+
+            // Compact Active AI Model Info Bar
+            if (apiConfig.useAiMode) {
+                Surface(
+                    onClick = { showApiSettings = true },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CheckCircle,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Gemini • ${apiConfig.model}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Tune,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = lang.tr("Tetapan", "Settings"),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
+            }
+
             if (!hasCameraPerm) {
                 PermissionRequestCard(
                     icon = Icons.Rounded.CameraAlt,
@@ -183,6 +409,7 @@ fun OcrScannerScreen(
                         torchOn = torchOn,
                         singleCaptureTrigger = singleCaptureTrigger,
                         liveAutoRef = liveAutoRef,
+                        useAiModeRef = useAiModeRef,
                         onCameraBound = { cam ->
                             cameraRef = cam
                             hasTorch = cam.cameraInfo.hasFlashUnit()
@@ -191,14 +418,24 @@ fun OcrScannerScreen(
                             isProcessing = false
                             if (text.isNotBlank()) {
                                 extractedText = text
+                                lastEngineTag = "Offline • ML Kit"
                                 statusMessage = null
+                                isErrorStatus = false
                             } else if (!liveAutoScan) {
-                                statusMessage = lang.tr("Tiada teks dikesan. Halakan lebih dekat atau nyalakan flash.", "No text detected. Move closer or enable flash.")
+                                statusMessage = lang.tr(
+                                    "Tiada teks dikesan. Halakan lebih dekat atau nyalakan flash.",
+                                    "No text detected. Move closer or enable flash."
+                                )
+                                isErrorStatus = false
                             }
+                        },
+                        onBitmapCaptured = { bitmap ->
+                            runAiExtraction(bitmap)
                         },
                         onError = { err ->
                             isProcessing = false
                             statusMessage = err
+                            isErrorStatus = true
                         }
                     )
 
@@ -224,19 +461,29 @@ fun OcrScannerScreen(
                         }
                     }
 
-                    // Live Mode Badge
+                    // Mode Badge
                     Surface(
                         modifier = Modifier
                             .align(Alignment.TopStart)
                             .padding(10.dp),
                         shape = RoundedCornerShape(999.dp),
-                        color = Color.Black.copy(alpha = 0.6f)
+                        color = Color.Black.copy(alpha = 0.65f)
                     ) {
+                        val badgeText = when {
+                            apiConfig.useAiMode -> lang.tr("✦ AI PRO (API)", "✦ AI PRO (API)")
+                            liveAutoScan -> lang.tr("● IMBASAN LANGSUNG", "● LIVE AUTO SCAN")
+                            else -> lang.tr("SEDIA TANGKAP", "TAP TO SCAN")
+                        }
+                        val badgeColor = when {
+                            apiConfig.useAiMode -> Color(0xFF93C5FD)
+                            liveAutoScan -> Color(0xFF10B981)
+                            else -> Color.White
+                        }
                         Text(
-                            text = if (liveAutoScan) lang.tr("● IMBASAN LANGSUNG", "● LIVE AUTO SCAN") else lang.tr("SEDIA TANGKAP", "TAP TO SCAN"),
+                            text = badgeText,
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
-                            color = if (liveAutoScan) Color(0xFF10B981) else Color.White,
+                            color = badgeColor,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                         )
                     }
@@ -245,7 +492,7 @@ fun OcrScannerScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .background(Color.Black.copy(alpha = 0.35f)),
+                                .background(Color.Black.copy(alpha = 0.4f)),
                             contentAlignment = Alignment.Center
                         ) {
                             CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
@@ -261,50 +508,90 @@ fun OcrScannerScreen(
                 ) {
                     Button(
                         onClick = {
+                            if (apiConfig.useAiMode && !apiConfig.hasApiKey) {
+                                showApiSettings = true
+                                return@Button
+                            }
                             isProcessing = true
                             statusMessage = null
+                            isErrorStatus = false
                             singleCaptureTrigger.set(true)
                         },
+                        enabled = !isProcessing,
                         modifier = Modifier
                             .weight(1f)
                             .height(48.dp),
                         shape = RoundedCornerShape(14.dp)
                     ) {
-                        Icon(Icons.Rounded.DocumentScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(
+                            imageVector = if (apiConfig.useAiMode) Icons.Rounded.AutoAwesome else Icons.Rounded.DocumentScanner,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(lang.tr("Tangkap & Baca Teks", "Scan Frame"), fontWeight = FontWeight.Bold)
+                        Text(
+                            text = if (apiConfig.useAiMode) {
+                                lang.tr("Tangkap & Imbas AI", "Capture & AI Scan")
+                            } else {
+                                lang.tr("Tangkap & Baca Teks", "Scan Frame")
+                            },
+                            fontWeight = FontWeight.Bold
+                        )
                     }
 
-                    FilterChip(
-                        selected = liveAutoScan,
-                        onClick = { liveAutoScan = !liveAutoScan },
-                        leadingIcon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                        label = { Text(lang.tr("Auto", "Live")) }
-                    )
+                    if (!apiConfig.useAiMode) {
+                        FilterChip(
+                            selected = liveAutoScan,
+                            onClick = { liveAutoScan = !liveAutoScan },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Rounded.AutoAwesome,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            label = { Text(lang.tr("Auto", "Live")) }
+                        )
+                    }
                 }
             }
 
             // Pick Image from Gallery
             OutlinedButton(
                 onClick = { galleryLauncher.launch("image/*") },
+                enabled = !isProcessing,
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(14.dp)
             ) {
                 Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(8.dp))
-                Text(lang.tr("Ekstrak Teks dari Galeri", "Extract Text from Gallery"))
+                Text(
+                    text = if (apiConfig.useAiMode) {
+                        lang.tr("Ekstrak Teks dari Galeri (AI Pro)", "Extract Text from Gallery (AI Pro)")
+                    } else {
+                        lang.tr("Ekstrak Teks dari Galeri", "Extract Text from Gallery")
+                    }
+                )
             }
 
             if (!statusMessage.isNullOrBlank()) {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant
+                    color = if (isErrorStatus) {
+                        MaterialTheme.colorScheme.errorContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant
+                    }
                 ) {
                     Text(
                         text = statusMessage!!,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (isErrorStatus) {
+                            MaterialTheme.colorScheme.onErrorContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
                         modifier = Modifier.padding(12.dp)
                     )
                 }
@@ -326,11 +613,20 @@ fun OcrScannerScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = lang.tr("Hasil Teks Diekstrak", "Extracted Text"),
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold
-                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = lang.tr("Hasil Teks Diekstrak", "Extracted Text"),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            if (!lastEngineTag.isNullOrBlank() && extractedText.isNotBlank()) {
+                                Text(
+                                    text = lastEngineTag!!,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
                         Text(
                             text = "$wordCount ${lang.tr("perkataan", "words")} • ${extractedText.length} ${lang.tr("aksara", "chars")}",
                             style = MaterialTheme.typography.labelSmall,
@@ -351,7 +647,7 @@ fun OcrScannerScreen(
                             )
                         },
                         minLines = 5,
-                        maxLines = 12,
+                        maxLines = 14,
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(12.dp)
                     )
@@ -397,7 +693,10 @@ fun OcrScannerScreen(
                         }
 
                         IconButton(
-                            onClick = { extractedText = "" },
+                            onClick = {
+                                extractedText = ""
+                                lastEngineTag = null
+                            },
                             enabled = extractedText.isNotBlank()
                         ) {
                             Icon(Icons.Rounded.DeleteOutline, contentDescription = lang.tr("Padam", "Clear"))
@@ -407,6 +706,229 @@ fun OcrScannerScreen(
             }
         }
     }
+
+    if (showApiSettings) {
+        OcrApiSettingsDialog(
+            lang = lang,
+            initialConfig = apiConfig,
+            onDismiss = { showApiSettings = false },
+            onSave = { updated ->
+                val finalConfig = if (updated.hasApiKey) {
+                    updated.copy(useAiMode = true)
+                } else {
+                    updated.copy(useAiMode = false)
+                }
+                apiConfig = finalConfig
+                GeminiOcrClient.saveConfig(context, finalConfig)
+                if (finalConfig.useAiMode) liveAutoScan = false
+                showApiSettings = false
+                Toast.makeText(
+                    context,
+                    lang.tr("Tetapan API disimpan!", "API settings saved!"),
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        )
+    }
+}
+
+@Composable
+private fun OcrApiSettingsDialog(
+    lang: Language,
+    initialConfig: OcrApiConfig,
+    onDismiss: () -> Unit,
+    onSave: (OcrApiConfig) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var apiKeyInput by remember { mutableStateOf(initialConfig.apiKey) }
+    var modelInput by remember { mutableStateOf(initialConfig.model) }
+    var preserveLayout by remember { mutableStateOf(initialConfig.preserveLayout) }
+    var showKey by remember { mutableStateOf(false) }
+
+    var isFetchingModels by remember { mutableStateOf(false) }
+    var fetchedModels by remember { mutableStateOf<List<String>>(emptyList()) }
+    var fetchMessage by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(Icons.Rounded.Key, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Text(
+                    text = lang.tr("Tetapan API Gemini OCR", "Gemini OCR API Settings"),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = lang.tr(
+                        "Masukkan Gemini API Key dari Google AI Studio untuk bacaan tulisan tangan, resit pudar, dan jadual dengan lebih tepat. Kunci disimpan secara lokal dalam peranti sahaja.",
+                        "Enter a Gemini API Key from Google AI Studio for accurate handwriting, faded receipts, and tables. Stored locally on device only."
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                OutlinedTextField(
+                    value = apiKeyInput,
+                    onValueChange = { apiKeyInput = it },
+                    label = { Text("Gemini API Key") },
+                    placeholder = { Text("AIza...") },
+                    singleLine = true,
+                    visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showKey = !showKey }) {
+                            Icon(
+                                imageVector = if (showKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                contentDescription = null
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                )
+
+                OutlinedTextField(
+                    value = modelInput,
+                    onValueChange = { modelInput = it },
+                    label = { Text(lang.tr("Nama Model", "Model Name")) },
+                    placeholder = { Text(GeminiOcrClient.DEFAULT_MODEL) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                )
+
+                OutlinedButton(
+                    onClick = {
+                        isFetchingModels = true
+                        fetchMessage = null
+                        scope.launch {
+                            val res = GeminiOcrClient.fetchAvailableModels(apiKeyInput, lang)
+                            isFetchingModels = false
+                            res.onSuccess { list ->
+                                fetchedModels = list
+                                if (list.isNotEmpty()) {
+                                    fetchMessage = lang.tr(
+                                        "Jumpa ${list.size} model aktif. Tekan satu untuk pilih:",
+                                        "Found ${list.size} active models. Tap one to select:"
+                                    )
+                                } else {
+                                    fetchMessage = lang.tr(
+                                        "Tiada model Gemini aktif ditemui untuk kunci ini.",
+                                        "No active Gemini models found for this key."
+                                    )
+                                }
+                            }.onFailure { err ->
+                                fetchMessage = err.localizedMessage
+                            }
+                        }
+                    },
+                    enabled = !isFetchingModels && apiKeyInput.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    if (isFetchingModels) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp
+                        )
+                    } else {
+                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    }
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(lang.tr("Muat Model Aktif dari API", "Fetch Active Models from API"))
+                }
+
+                if (!fetchMessage.isNullOrBlank()) {
+                    Text(
+                        text = fetchMessage!!,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                if (fetchedModels.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        fetchedModels.take(12).forEach { modelName ->
+                            SuggestionChip(
+                                onClick = { modelInput = modelName },
+                                label = {
+                                    Text(
+                                        text = modelName,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = FontFamily.Monospace
+                                    )
+                                }
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = lang.tr("Kekalkan Susunan Asal", "Preserve Layout"),
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = lang.tr(
+                                "Ikut baris & kolum asal (sesuai untuk resit/jadual)",
+                                "Keep original lines & columns (best for receipts/tables)"
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = preserveLayout,
+                        onCheckedChange = { preserveLayout = it }
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onSave(
+                        OcrApiConfig(
+                            apiKey = apiKeyInput.trim(),
+                            model = modelInput.trim().ifBlank { GeminiOcrClient.DEFAULT_MODEL },
+                            useAiMode = apiKeyInput.isNotBlank(),
+                            preserveLayout = preserveLayout
+                        )
+                    )
+                }
+            ) {
+                Text(lang.tr("Simpan", "Save"))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(lang.tr("Batal", "Cancel"))
+            }
+        }
+    )
 }
 
 @OptIn(ExperimentalGetImage::class)
@@ -415,8 +937,10 @@ private fun OcrCameraView(
     torchOn: Boolean,
     singleCaptureTrigger: AtomicBoolean,
     liveAutoRef: AtomicBoolean,
+    useAiModeRef: AtomicBoolean,
     onCameraBound: (Camera) -> Unit,
     onTextRecognized: (String) -> Unit,
+    onBitmapCaptured: (Bitmap) -> Unit,
     onError: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -438,17 +962,47 @@ private fun OcrCameraView(
                 val preview = Preview.Builder().build().also {
                     it.surfaceProvider = previewView.surfaceProvider
                 }
+                val resolutionSelector = ResolutionSelector.Builder()
+                    .setResolutionStrategy(
+                        ResolutionStrategy(
+                            Size(1280, 960),
+                            ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                        )
+                    )
+                    .build()
+
                 val analysis = ImageAnalysis.Builder()
+                    .setResolutionSelector(resolutionSelector)
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .build()
 
                 analysis.setAnalyzer(executor) { imageProxy ->
+                    val aiMode = useAiModeRef.get()
                     val manual = singleCaptureTrigger.compareAndSet(true, false)
                     val now = System.currentTimeMillis()
-                    val autoDue = liveAutoRef.get() && (now - lastLiveScanMs.get() >= 900L)
+                    val autoDue = !aiMode && liveAutoRef.get() && (now - lastLiveScanMs.get() >= 900L)
 
                     if ((!manual && !autoDue) || !busy.compareAndSet(false, true)) {
                         imageProxy.close()
+                        return@setAnalyzer
+                    }
+
+                    if (aiMode) {
+                        try {
+                            val rotation = imageProxy.imageInfo.rotationDegrees
+                            val rawBitmap = imageProxy.toBitmap()
+                            val oriented = GeminiOcrClient.rotateBitmapIfNeeded(rawBitmap, rotation)
+                            ContextCompat.getMainExecutor(context).execute {
+                                onBitmapCaptured(oriented)
+                            }
+                        } catch (e: Exception) {
+                            ContextCompat.getMainExecutor(context).execute {
+                                onError(e.localizedMessage ?: "Capture error")
+                            }
+                        } finally {
+                            busy.set(false)
+                            imageProxy.close()
+                        }
                         return@setAnalyzer
                     }
 
